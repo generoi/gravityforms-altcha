@@ -167,10 +167,22 @@ class Challenge
             return self::REASON_MALFORMED;
         }
 
-        $challenge = new AltchaChallenge(
-            ChallengeParameters::fromArray($payload['challenge']['parameters']),
-            $payload['challenge']['signature'] ?? null,
-        );
+        // altcha-org/altcha only checks the HMAC and the expiry when the payload
+        // carries them, so without these a client could submit a challenge it
+        // made up itself (cost 1, empty key prefix) and reuse it forever. We
+        // only issue signed, expiring PBKDF2 challenges with a key prefix, and
+        // the signature covers every parameter, so anything else is not ours.
+        $signature = $payload['challenge']['signature'] ?? null;
+        $parameters = ChallengeParameters::fromArray($payload['challenge']['parameters']);
+        if (! is_string($signature) || $signature === ''
+            || $parameters->expiresAt === null
+            || $parameters->algorithm !== (new Pbkdf2)->getAlgorithmName()
+            || $parameters->keyPrefix === ''
+        ) {
+            return self::REASON_MALFORMED;
+        }
+
+        $challenge = new AltchaChallenge($parameters, $signature);
         $solution = new Solution(
             counter: (int) ($payload['solution']['counter'] ?? 0),
             derivedKey: (string) ($payload['solution']['derivedKey'] ?? ''),
