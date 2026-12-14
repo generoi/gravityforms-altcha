@@ -6,6 +6,7 @@ namespace Genero\GravityFormsAltcha\Tests;
 
 use AltchaOrg\Altcha\Algorithm\Pbkdf2;
 use AltchaOrg\Altcha\Altcha;
+use AltchaOrg\Altcha\CreateChallengeOptions;
 use AltchaOrg\Altcha\Payload;
 use AltchaOrg\Altcha\SolveChallengeOptions;
 use Genero\GravityFormsAltcha\Challenge;
@@ -214,6 +215,62 @@ class ChallengeTest extends TestCase
             Challenge::REASON_INVALID_SOLUTION,
             (new Challenge(self::SECRET))->classify(base64_encode(json_encode($arr))),
         );
+    }
+
+    /**
+     * altcha-org/altcha skips the HMAC and expiry checks when the payload has
+     * no `signature` / `expiresAt`, so an attacker could pick cost 1 and an
+     * empty key prefix and post one precomputed string forever.
+     */
+    public function test_classify_rejects_an_unsigned_self_chosen_challenge(): void
+    {
+        $parameters = [
+            'algorithm' => 'PBKDF2/SHA-256',
+            'nonce' => '00',
+            'salt' => '00',
+            'cost' => 1,
+            'keyPrefix' => '',
+        ];
+        $derivedKey = bin2hex(hash_pbkdf2('sha256', hex2bin('00').pack('N', 0), hex2bin('00'), 1, 32, true));
+        $payload = base64_encode(json_encode([
+            'challenge' => ['parameters' => $parameters],
+            'solution' => ['counter' => 0, 'derivedKey' => $derivedKey],
+        ]));
+
+        $this->assertSame(Challenge::REASON_MALFORMED, (new Challenge(self::SECRET))->classify($payload));
+        $this->assertFalse((new Challenge(self::SECRET))->verify($payload));
+    }
+
+    public function test_classify_rejects_an_empty_signature(): void
+    {
+        [, $payload] = $this->solvedPayload();
+
+        $arr = json_decode(base64_decode($payload, true), true);
+        $arr['challenge']['signature'] = '';
+
+        $this->assertSame(
+            Challenge::REASON_MALFORMED,
+            (new Challenge(self::SECRET))->classify(base64_encode(json_encode($arr))),
+        );
+    }
+
+    public function test_classify_rejects_a_signed_challenge_without_expiry(): void
+    {
+        $altcha = new Altcha(self::SECRET);
+        $challenge = $altcha->createChallenge(new CreateChallengeOptions(
+            algorithm: new Pbkdf2,
+            cost: 1000,
+        ));
+
+        $solution = $altcha->solveChallenge(new SolveChallengeOptions(
+            algorithm: new Pbkdf2,
+            challenge: $challenge,
+        ));
+        $this->assertNotNull($solution);
+
+        $payload = (new Payload($challenge, $solution))->toBase64();
+
+        $this->assertSame(Challenge::REASON_MALFORMED, (new Challenge(self::SECRET))->classify($payload));
     }
 
     public function test_verify_agrees_with_classify(): void
