@@ -273,6 +273,36 @@ class ChallengeTest extends TestCase
         $this->assertSame(Challenge::REASON_MALFORMED, (new Challenge(self::SECRET))->classify($payload));
     }
 
+    /**
+     * The library checks the expiry before the signature; a made-up payload
+     * with a past expiresAt must not pass for one of ours that ran out.
+     */
+    public function test_classify_reports_invalid_signature_for_a_forged_expired_challenge(): void
+    {
+        [, $payload] = $this->solvedPayload(expiresSeconds: -10);
+
+        $arr = json_decode(base64_decode($payload, true), true);
+        $arr['challenge']['signature'] = str_repeat('ab', 32);
+
+        $this->assertSame(
+            Challenge::REASON_INVALID_SIGNATURE,
+            (new Challenge(self::SECRET))->classify(base64_encode(json_encode($arr))),
+        );
+    }
+
+    /**
+     * A challenge fetched for a cheaper form's cost doesn't pass on a form
+     * that asks for more; the cost is signed, so it can't be raised after.
+     */
+    public function test_classify_rejects_a_challenge_below_the_forms_cost(): void
+    {
+        [, $payload] = $this->solvedPayload();
+        $challenge = new Challenge(self::SECRET);
+
+        $this->assertSame(Challenge::REASON_COST, $challenge->classify($payload, 1001));
+        $this->assertSame(Challenge::REASON_OK, $challenge->classify($payload, 1000));
+    }
+
     public function test_verify_agrees_with_classify(): void
     {
         [, $valid] = $this->solvedPayload();

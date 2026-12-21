@@ -95,7 +95,7 @@ class Integration
             : '';
 
         $challenge = $this->challenge();
-        $reason = $challenge->classify($payload);
+        $reason = $challenge->classify($payload, ChallengeEndpoint::costFor(is_numeric($formId) ? (int) $formId : null));
 
         if ($reason === Challenge::REASON_OK) {
             if (! $this->isReplay($payload)) {
@@ -112,7 +112,7 @@ class Integration
 
         $context = $this->failureContext($formId, $reason, $payload, $challenge);
         Logger::record('altcha', 'fail', $context);
-        $this->reportToMonitoring($context);
+        $this->reportToMonitoring($context, $payload);
 
         $result['is_valid'] = false;
         $this->rejected[(int) $formId] = true;
@@ -190,24 +190,36 @@ class Integration
     }
 
     /**
-     * Tells gds-monitoring (when installed) about rejections that take a real,
-     * signed challenge: it expired before the visitor submitted, or its
-     * signature no longer matches (the HMAC key changed). Those are real
-     * people being turned away, and nothing is saved for a refused
-     * submission. A missing, malformed or replayed proof is what bots send,
-     * so it isn't reported. Every one is reported (no throttle), since each
-     * is a person.
+     * Tells gds-monitoring (when installed) about rejections that may be real
+     * people turned away, since nothing is saved for a refused submission. A
+     * missing, malformed or replayed proof is what bots send, so it isn't
+     * reported.
+     *
+     * - Expired: a challenge we signed ran out before the visitor submitted.
+     *   Each is a person, so it isn't throttled, but only its first rejection
+     *   is one: the same payload posted again is not another person.
+     * - Invalid signature: the HMAC key changed under an open page. Anyone
+     *   can post a forged signature at will, and a key change comes as a
+     *   burst, so this one is throttled.
      *
      * @param  array<string, mixed>  $context
      */
-    private function reportToMonitoring(array $context): void
+    private function reportToMonitoring(array $context, string $payload): void
     {
         $reason = (string) $context['reason'];
-        if (! in_array($reason, [Challenge::REASON_EXPIRED, Challenge::REASON_INVALID_SIGNATURE], true)) {
+        $message = sprintf('rejected form %d (%s)', (int) $context['form'], $reason);
+
+        if ($reason === Challenge::REASON_INVALID_SIGNATURE) {
+            do_action('gds/monitoring/report', 'altcha', $message, true);
+
             return;
         }
 
-        $message = sprintf('rejected form %d (%s)', (int) $context['form'], $reason);
+        $key = $this->seenKey($payload, 'gfaltcha_reported_');
+        if ($reason !== Challenge::REASON_EXPIRED || $key === null || ! $this->claim($key, self::SEEN_FOR)) {
+            return;
+        }
+
         if (isset($context['expired_for'])) {
             $message .= sprintf(': %d s past expiry', (int) $context['expired_for']);
         }
@@ -225,25 +237,44 @@ class Integration
      * Only called after a successful verify(), so we never store fingerprints
      * for forged/garbage payloads. Returns false (don't block) when the payload
      * can't be fingerprinted — verify() already vouched for it.
-     *
-     * The check-then-set isn't atomic, so two truly simultaneous replays of the
-     * same payload could both slip through; that single-extra-submission race is
-     * an acceptable trade for not depending on an atomic cache backend.
      */
     private function isReplay(string $payload): bool
     {
         $key = $this->seenKey($payload);
-        if ($key === null) {
+
+        return $key !== null && ! $this->claim($key, self::SEEN_FOR);
+    }
+
+    /**
+     * Records a key the first time it is seen, and says whether this call was
+     * that first time. A transient's get-then-set let any number of
+     * simultaneous submissions of one solved proof through, so the write
+     * itself decides: wp_cache_add() is add-if-absent in a persistent object
+     * cache, and without one an INSERT IGNORE on the transient's option row.
+     * Both are where get_transient() reads, so wasAccepted() sees them.
+     */
+    private function claim(string $key, int $ttl): bool
+    {
+        if (wp_using_ext_object_cache()) {
+            return wp_cache_add($key, 1, 'transient', $ttl);
+        }
+
+        global $wpdb;
+        $insert = fn (): int => (int) $wpdb->query($wpdb->prepare(
+            "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'off')",
+            '_transient_'.$key,
+            '1',
+        ));
+
+        // A row there already is a claim, unless it expired: get_transient()
+        // deletes an expired one, and then the insert decides again.
+        if ($insert() === 0 && (get_transient($key) || $insert() === 0)) {
             return false;
         }
 
-        if (get_transient($key)) {
-            return true;
-        }
+        update_option('_transient_timeout_'.$key, time() + $ttl, false);
 
-        set_transient($key, 1, self::SEEN_FOR);
-
-        return false;
+        return true;
     }
 
     /**
@@ -257,13 +288,13 @@ class Integration
         return $key !== null && (bool) get_transient($key);
     }
 
-    private function seenKey(string $payload): ?string
+    private function seenKey(string $payload, string $prefix = 'gfaltcha_seen_'): ?string
     {
         $fingerprint = $this->challenge()->fingerprint($payload);
 
         return $fingerprint === null
             ? null
-            : 'gfaltcha_seen_'.substr(hash('sha256', $fingerprint['signature']), 0, 32);
+            : $prefix.substr(hash('sha256', $fingerprint['signature']), 0, 32);
     }
 
     /**
