@@ -7,6 +7,7 @@ use AltchaOrg\Altcha\Altcha;
 use AltchaOrg\Altcha\Challenge as AltchaChallenge;
 use AltchaOrg\Altcha\ChallengeParameters;
 use AltchaOrg\Altcha\CreateChallengeOptions;
+use AltchaOrg\Altcha\HmacAlgorithm;
 use AltchaOrg\Altcha\Payload;
 use AltchaOrg\Altcha\ServerSignature;
 use AltchaOrg\Altcha\Solution;
@@ -111,6 +112,12 @@ class Challenge
     public const REASON_INVALID_SOLUTION = 'invalid_solution';
 
     /**
+     * Solved, but issued at a lower proof-of-work cost than this form asks for:
+     * a challenge fetched for another form's cost.
+     */
+    public const REASON_COST = 'cost';
+
+    /**
      * Failed verification without the library attributing a specific cause.
      */
     public const REASON_INVALID = 'invalid';
@@ -135,9 +142,11 @@ class Challenge
      * `altcha-org/altcha` tells the two apart by the presence of
      * `verificationData`.
      *
+     * @param  int  $minCost  the proof-of-work cost the form asks for; a solved
+     *                        challenge issued at less is {@see self::REASON_COST}
      * @return string one of the REASON_* constants
      */
-    public function classify(string $base64Payload): string
+    public function classify(string $base64Payload, int $minCost = 0): string
     {
         if ($base64Payload === '') {
             return self::REASON_MISSING;
@@ -182,6 +191,22 @@ class Challenge
             return self::REASON_MALFORMED;
         }
 
+        // The library checks the expiry before the signature, so a payload
+        // someone made up with a past expiresAt came back "expired", which is
+        // reported as a real visitor turned away. Only a challenge we signed
+        // can be expired.
+        try {
+            $signed = $this->hmacSecret !== '' && hash_equals(
+                hash_hmac(HmacAlgorithm::SHA256->hashAlgo(), $parameters->toCanonicalJson(), $this->hmacSecret),
+                $signature,
+            );
+        } catch (\JsonException) {
+            return self::REASON_MALFORMED;
+        }
+        if (! $signed) {
+            return self::REASON_INVALID_SIGNATURE;
+        }
+
         $challenge = new AltchaChallenge($parameters, $signature);
         $solution = new Solution(
             counter: (int) ($payload['solution']['counter'] ?? 0),
@@ -196,7 +221,9 @@ class Challenge
         ));
 
         if ($result->verified) {
-            return self::REASON_OK;
+            // The cost is signed, so it is the one we issued; this stops a
+            // proof solved for a cheaper form passing on a costlier one.
+            return $parameters->cost < $minCost ? self::REASON_COST : self::REASON_OK;
         }
         if ($result->expired) {
             return self::REASON_EXPIRED;

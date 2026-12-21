@@ -29,7 +29,11 @@ class ReplayTest extends MockedTestCase
         Functions\when('plugin_dir_url')->returnArg(1);
         Functions\when('get_option')->justReturn('0123456789abcdef0123456789abcdef');
         Functions\when('get_transient')->alias(fn ($k) => $this->store[$k] ?? false);
-        Functions\when('set_transient')->alias(function ($k, $v) {
+        Functions\when('wp_using_ext_object_cache')->justReturn(true);
+        Functions\when('wp_cache_add')->alias(function ($k, $v) {
+            if (isset($this->store[$k])) {
+                return false;
+            }
             $this->store[$k] = $v;
 
             return true;
@@ -37,6 +41,12 @@ class ReplayTest extends MockedTestCase
 
         // Integration::isReplay() builds a Challenge via Plugin::getInstance().
         Plugin::getInstance(dirname(__DIR__, 2).'/gravityforms-altcha.php');
+    }
+
+    protected function tearDown(): void
+    {
+        unset($GLOBALS['wpdb']);
+        parent::tearDown();
     }
 
     private function isReplay(string $payload): bool
@@ -75,5 +85,75 @@ class ReplayTest extends MockedTestCase
     public function test_unparseable_payload_is_not_treated_as_replay(): void
     {
         $this->assertFalse($this->isReplay('not-base64-or-json'));
+    }
+
+    /**
+     * Without a persistent object cache the option row's unique name decides:
+     * of two simultaneous submissions only one INSERT IGNORE adds the row, so
+     * a get-then-set race can't let both through.
+     */
+    public function test_without_an_object_cache_the_insert_decides(): void
+    {
+        Functions\when('wp_using_ext_object_cache')->justReturn(false);
+        Functions\when('update_option')->justReturn(true);
+        $GLOBALS['wpdb'] = new class
+        {
+            public string $options = 'wp_options';
+
+            /** @var array<string, true> */
+            public array $rows = [];
+
+            public function prepare(string $query, ...$args): string
+            {
+                return $args[0];
+            }
+
+            public function query(string $name): int
+            {
+                if (isset($this->rows[$name])) {
+                    return 0;
+                }
+                $this->rows[$name] = true;
+
+                return 1;
+            }
+        };
+        $payload = $this->payloadWithSignature('sig-db');
+
+        $this->assertFalse($this->isReplay($payload), 'the first insert claims it');
+        // A second request in flight: its own get_transient() can't see the
+        // claim yet, but its insert finds the row.
+        $this->assertTrue($this->isReplay($payload), 'the second insert finds the row');
+    }
+
+    /**
+     * An expired claim's row is still in the table until get_transient()
+     * finds it expired and deletes it; the insert then claims it anew.
+     */
+    public function test_without_an_object_cache_an_expired_row_is_claimed_again(): void
+    {
+        Functions\when('wp_using_ext_object_cache')->justReturn(false);
+        Functions\when('update_option')->justReturn(true);
+        $GLOBALS['wpdb'] = new class
+        {
+            public string $options = 'wp_options';
+
+            public int $inserts = 0;
+
+            public function prepare(string $query, ...$args): string
+            {
+                return $args[0];
+            }
+
+            public function query(string $name): int
+            {
+                // The leftover row blocks the first insert; get_transient()
+                // (stubbed as expired: false) removed it before the second.
+                return ++$this->inserts === 1 ? 0 : 1;
+            }
+        };
+
+        $this->assertFalse($this->isReplay($this->payloadWithSignature('sig-expired-row')));
+        $this->assertSame(2, $GLOBALS['wpdb']->inserts);
     }
 }

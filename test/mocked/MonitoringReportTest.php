@@ -42,7 +42,11 @@ class MonitoringReportTest extends MockedTestCase
         Functions\when('sanitize_text_field')->returnArg(1);
         Functions\when('wp_unslash')->returnArg(1);
         Functions\when('get_transient')->alias(fn ($k) => $this->store[$k] ?? false);
-        Functions\when('set_transient')->alias(function ($k, $v) {
+        Functions\when('wp_using_ext_object_cache')->justReturn(true);
+        Functions\when('wp_cache_add')->alias(function ($k, $v) {
+            if (isset($this->store[$k])) {
+                return false;
+            }
             $this->store[$k] = $v;
 
             return true;
@@ -64,7 +68,11 @@ class MonitoringReportTest extends MockedTestCase
         $this->validate(45);
     }
 
-    public function test_a_proof_signed_with_another_key_is_reported(): void
+    /**
+     * Throttled: anyone can post a forged signature at will, while a changed
+     * HMAC key is a burst that one report covers.
+     */
+    public function test_a_proof_signed_with_another_key_is_reported_throttled(): void
     {
         $altcha = new Altcha('old-key');
         $foreign = (new Challenge('old-key', cost: 1000))->create();
@@ -73,8 +81,36 @@ class MonitoringReportTest extends MockedTestCase
 
         Actions\expectDone('gds/monitoring/report')
             ->once()
-            ->with('altcha', 'rejected form 45 (invalid_signature)', false);
+            ->with('altcha', 'rejected form 45 (invalid_signature)', 'altcha-invalid-signature');
 
+        $this->validate(45);
+    }
+
+    /**
+     * A made-up payload with a past expiresAt read as "expired" before the
+     * signature was looked at, and every expired one was reported unthrottled
+     * as a visitor turned away.
+     */
+    public function test_a_forged_proof_with_a_past_expiry_is_not_reported_as_expired(): void
+    {
+        $arr = json_decode(base64_decode($this->solvedPayload(expiresSeconds: -60), true), true);
+        $arr['challenge']['signature'] = str_repeat('ab', 32);
+        $_POST[Integration::POST_FIELD] = base64_encode(json_encode($arr));
+
+        Actions\expectDone('gds/monitoring/report')
+            ->once()
+            ->with('altcha', 'rejected form 45 (invalid_signature)', 'altcha-invalid-signature');
+
+        $this->validate(45);
+    }
+
+    public function test_the_same_expired_proof_is_reported_once(): void
+    {
+        $_POST[Integration::POST_FIELD] = $this->solvedPayload(expiresSeconds: -60);
+
+        Actions\expectDone('gds/monitoring/report')->once();
+
+        $this->validate(45);
         $this->validate(45);
     }
 
