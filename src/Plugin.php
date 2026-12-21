@@ -4,7 +4,7 @@ namespace Genero\GravityFormsAltcha;
 
 class Plugin
 {
-    public const VERSION = '0.8.2';
+    public const VERSION = '0.8.5';
 
     public const SLUG = 'gravityforms-altcha';
 
