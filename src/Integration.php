@@ -200,7 +200,8 @@ class Integration
      *   is one: the same payload posted again is not another person.
      * - Invalid signature: the HMAC key changed under an open page. Anyone
      *   can post a forged signature at will, and a key change comes as a
-     *   burst, so this one is throttled.
+     *   burst, so this one is throttled, under its own key (gds-monitoring's
+     *   third argument: a throttle key, '' for the source, false for none).
      *
      * @param  array<string, mixed>  $context
      */
@@ -210,7 +211,7 @@ class Integration
         $message = sprintf('rejected form %d (%s)', (int) $context['form'], $reason);
 
         if ($reason === Challenge::REASON_INVALID_SIGNATURE) {
-            do_action('gds/monitoring/report', 'altcha', $message, true);
+            do_action('gds/monitoring/report', 'altcha', $message, 'altcha-invalid-signature');
 
             return;
         }

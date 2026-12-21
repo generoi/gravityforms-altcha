@@ -81,7 +81,7 @@ class MonitoringReportTest extends MockedTestCase
 
         Actions\expectDone('gds/monitoring/report')
             ->once()
-            ->with('altcha', 'rejected form 45 (invalid_signature)', true);
+            ->with('altcha', 'rejected form 45 (invalid_signature)', 'altcha-invalid-signature');
 
         $this->validate(45);
     }
@@ -99,7 +99,7 @@ class MonitoringReportTest extends MockedTestCase
 
         Actions\expectDone('gds/monitoring/report')
             ->once()
-            ->with('altcha', 'rejected form 45 (invalid_signature)', true);
+            ->with('altcha', 'rejected form 45 (invalid_signature)', 'altcha-invalid-signature');
 
         $this->validate(45);
     }
