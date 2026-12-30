@@ -7,8 +7,9 @@
  *
  * Run with: composer test:integration
  */
-
-require_once dirname(__DIR__).'/vendor/autoload.php';
+if (file_exists($autoload = dirname(__DIR__).'/vendor/autoload.php')) {
+    require_once $autoload;
+}
 
 $wpPhpunitDir = getenv('WP_PHPUNIT__DIR');
 if (! $wpPhpunitDir) {
