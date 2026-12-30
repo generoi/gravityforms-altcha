@@ -28,9 +28,9 @@
     },
     "autoload-dev": {
         "psr-4": {
-            "Genero\\GravityFormsAltcha\\Tests\\": "test/unit/",
-            "Genero\\GravityFormsAltcha\\Tests\\Mocked\\": "test/mocked/",
-            "Genero\\GravityFormsAltcha\\Tests\\Integration\\": "test/integration/"
+            "Genero\\GravityFormsAltcha\\Tests\\": "tests/unit/",
+            "Genero\\GravityFormsAltcha\\Tests\\Mocked\\": "tests/mocked/",
+            "Genero\\GravityFormsAltcha\\Tests\\Integration\\": "tests/Integration/"
         }
     },
     "scripts": {

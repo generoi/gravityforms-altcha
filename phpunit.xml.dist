@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         bootstrap="test/bootstrap.php"
+         bootstrap="tests/bootstrap.php"
          colors="true"
          beStrictAboutTestsThatDoNotTestAnything="true">
     <testsuites>
         <!-- Pure logic — no WordPress. -->
         <testsuite name="unit">
-            <directory suffix="Test.php">test/unit</directory>
+            <directory suffix="Test.php">tests/unit</directory>
         </testsuite>
         <!-- WP-glue logic with WordPress functions stubbed via Brain\Monkey. -->
         <testsuite name="mocked">
-            <directory suffix="Test.php">test/mocked</directory>
+            <directory suffix="Test.php">tests/mocked</directory>
         </testsuite>
     </testsuites>
 </phpunit>
