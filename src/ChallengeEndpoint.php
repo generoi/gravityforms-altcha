@@ -32,9 +32,11 @@ class ChallengeEndpoint
         $challenge = (new Challenge(Plugin::getInstance()->hmacKey(), self::costFor($formId)))->create();
 
         // The widget calls this on every form render, so caches between the
-        // browser and PHP must not pin one challenge to multiple visitors.
+        // browser and PHP must not pin one challenge to multiple visitors: only
+        // the first of them gets through. `private` is for Fastly, which stores
+        // a `no-store` response for its default hour.
         $response = new \WP_REST_Response($challenge->toArray());
-        $response->header('Cache-Control', 'no-store');
+        $response->header('Cache-Control', 'private, no-store');
 
         return $response;
     }
